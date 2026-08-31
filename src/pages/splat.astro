@@ -194,6 +194,72 @@
       const fallback = document.getElementById('fallback');
       let   params   = new URLSearchParams(window.location.search);
 
+      // `?diag=1` mirrors console.log/warn/error and pageerror into a
+      // floating pre element pinned to the bottom of the tab so we can
+      // read the viewer's telemetry without the Web Inspector open.
+      // Also paints the body red so a transparent/broken WebGPU canvas
+      // is visually distinguishable from a canvas-rendering-black one.
+      // `?beacon=1` streams every console line to a local collector
+      // (scratchpad log_server.py on :9223) so an agent can read the
+      // page's telemetry from any browser without DevTools/WebDriver.
+      let beaconQueue = [];
+      if (params.has('beacon')) {
+        const flush = () => {
+          if (!beaconQueue.length) return;
+          const body = beaconQueue.join('\n');
+          beaconQueue = [];
+          fetch('http://localhost:9223/log', {
+            method: 'POST', body, mode: 'cors', keepalive: true,
+          }).catch(() => {});
+        };
+        setInterval(flush, 400);
+        const stamp = () => (performance.now() / 1000).toFixed(2);
+        for (const m of ['log', 'warn', 'error', 'info']) {
+          const orig = console[m].bind(console);
+          console[m] = (...args) => {
+            beaconQueue.push(`[${stamp()} ${m}] ` + args.map(a =>
+              typeof a === 'string' ? a
+              : (() => { try { return JSON.stringify(a); } catch { return String(a); } })()
+            ).join(' '));
+            orig(...args);
+          };
+        }
+        window.addEventListener('error', (e) =>
+          console.error('pageerror', e.message, e.filename + ':' + e.lineno));
+        window.addEventListener('unhandledrejection', (e) =>
+          console.error('unhandledrejection', String(e.reason)));
+      }
+
+      if (params.has('diag')) {
+        document.documentElement.style.background = '#c0392b';
+        document.body.style.background = '#c0392b';
+        const diagBox = document.createElement('pre');
+        diagBox.id = 'diag-mirror';
+        Object.assign(diagBox.style, {
+          position: 'fixed', left: '8px', right: '8px', bottom: '8px',
+          maxHeight: '38vh', overflow: 'auto', margin: '0',
+          background: 'rgba(0,0,0,0.82)', color: '#8fe',
+          font: '11px/1.35 ui-monospace, monospace',
+          padding: '8px 10px', borderRadius: '4px', zIndex: '20',
+          whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+        });
+        document.body.appendChild(diagBox);
+        const push = (tag, args) => {
+          const line = `[${tag}] ` + Array.from(args).map(a =>
+            typeof a === 'string' ? a
+            : (() => { try { return JSON.stringify(a); } catch { return String(a); } })()
+          ).join(' ');
+          diagBox.appendChild(document.createTextNode(line + '\n'));
+          diagBox.scrollTop = diagBox.scrollHeight;
+        };
+        for (const m of ['log', 'warn', 'error', 'info']) {
+          const orig = console[m].bind(console);
+          console[m] = (...args) => { push(m, args); orig(...args); };
+        }
+        window.addEventListener('error', (e) => push('err', [e.message, e.filename + ':' + e.lineno]));
+        window.addEventListener('unhandledrejection', (e) => push('rej', [String(e.reason)]));
+      }
+
       // Embed mode (iframed into the home page) hides the home link
       // and shrinks the status banner. Triggered by ?embed=1.
       if (params.has('embed')) {
@@ -314,12 +380,280 @@
           }
         }, { passive: true });
 
+        // Environment probe: surface what actually broke instead of an
+        // eternal "loading…". wasm-bindgen-rayon needs SharedArrayBuffer,
+        // which needs crossOriginIsolated, which needs the COI service
+        // worker to have installed AND to be intercepting fetches.
+        const diag = {
+          ua:   navigator.userAgent,
+          coi:  window.crossOriginIsolated === true,
+          sab:  typeof SharedArrayBuffer !== 'undefined',
+          sw:   !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+          gpu:  !!navigator.gpu,
+          hc:   navigator.hardwareConcurrency,
+          bench: params.has('bench'),
+        };
+        console.log('splat.diag', diag);
+
+        // wgpu#9907: naga's wgsl-out emits float literals as full-decimal
+        // expansions (~30-39 digits for f32::MAX-scale values); Safari 26
+        // rejects them, silently invalidating shaders. Only rewrite
+        // *long* literals — the ~30-char threshold from #9907 — and leave
+        // ordinary precision constants alone. Also log a preview of each
+        // module's source so we can inspect what naga actually emitted.
+        if (typeof GPUDevice !== 'undefined') {
+          const proto = GPUDevice.prototype;
+          const orig = proto.createShaderModule;
+          // Runs of 20+ consecutive digits (with optional decimal / f suffix).
+          // Real precision constants are 6-8 digits; the ones #9907 breaks
+          // on are 30+ digits.
+          const LONG_DEC = /-?\d{20,}(?:\.\d*)?f?|\d+\.\d{20,}f?/g;
+          const LABELS_SEEN = new Set();
+          proto.createShaderModule = function (desc) {
+            if (desc && typeof desc.code === 'string') {
+              const label = desc.label || '(no-label)';
+              if (!LABELS_SEEN.has(label)) {
+                LABELS_SEEN.add(label);
+                // First 240 chars of the source, single-lined for logging.
+                const head = desc.code.slice(0, 240).replace(/\s+/g, ' ');
+                console.log('splat.shader_src label=' + label + ' bytes=' + desc.code.length + ' head=' + JSON.stringify(head));
+              }
+              const bad = desc.code.match(LONG_DEC);
+              if (bad && bad.length) {
+                console.warn('splat.shader_long_literals count=' + bad.length + ' sample=' + JSON.stringify(bad.slice(0, 3)) + ' label=' + label);
+                const fixed = desc.code.replace(LONG_DEC, (m) => {
+                  const hasF = m.endsWith('f');
+                  const num = parseFloat(hasF ? m.slice(0, -1) : m);
+                  if (!isFinite(num)) return m;
+                  return num.toExponential() + (hasF ? 'f' : '');
+                });
+                desc = { ...desc, code: fixed };
+              }
+            }
+            return orig.call(this, desc);
+          };
+          console.log('splat.shader_intercept_installed');
+
+          // Surface silent WebGPU failures: wgpu-on-browser doesn't install
+          // an uncapturederror handler, so Safari validation errors vanish.
+          const origRequestDevice = GPUAdapter.prototype.requestDevice;
+          GPUAdapter.prototype.requestDevice = async function (...args) {
+            const device = await origRequestDevice.apply(this, args);
+            device.addEventListener('uncapturederror', (e) => {
+              console.error('splat.gpu_uncaptured_error', e.error && e.error.message);
+            });
+            device.lost.then((info) => {
+              console.error('splat.gpu_device_lost reason=' + info.reason + ' msg=' + info.message);
+            });
+            console.log('splat.device_error_listener_installed');
+            return device;
+          };
+
+          // Async-report per-module compilation diagnostics.
+          const origCSM = proto.createShaderModule;
+          proto.createShaderModule = function (desc) {
+            const mod = origCSM.call(this, desc);
+            const label = (desc && desc.label) || '(no-label)';
+            mod.getCompilationInfo().then((info) => {
+              for (const m of info.messages) {
+                if (m.type === 'error' || m.type === 'warning') {
+                  console.warn('splat.shader_' + m.type + ' label=' + label +
+                    ' line=' + m.lineNum + ':' + m.linePos + ' ' + m.message);
+                }
+              }
+            });
+            return mod;
+          };
+
+          // Attribute pipeline-creation failures (e.g. Safari "Compute
+          // library failed creation") to a specific pipeline label.
+          for (const fn of ['createComputePipeline', 'createRenderPipeline']) {
+            const origCP = proto[fn];
+            proto[fn] = function (desc) {
+              this.pushErrorScope('internal');
+              this.pushErrorScope('validation');
+              const p = origCP.call(this, desc);
+              const label = (desc && desc.label) || '(no-label)';
+              this.popErrorScope().then((e) => {
+                if (e) console.error('splat.pipeline_validation_error fn=' + fn + ' label=' + label + ' ' + e.message);
+              });
+              this.popErrorScope().then((e) => {
+                if (e) console.error('splat.pipeline_internal_error fn=' + fn + ' label=' + label + ' ' + e.message);
+              });
+              return p;
+            };
+          }
+
+          // Log how the canvas context actually gets configured.
+          if (typeof GPUCanvasContext !== 'undefined') {
+            const origConfigure = GPUCanvasContext.prototype.configure;
+            GPUCanvasContext.prototype.configure = function (cfg) {
+              if (params.has('probe')) {
+                cfg = { ...cfg, usage: (cfg.usage || 0x10) | 0x01 /* COPY_SRC */ };
+              }
+              // `?force_alpha=opaque|premultiplied` overrides the viewer's
+              // choice, for A/B-ing composite behavior per browser.
+              if (params.has('force_alpha')) {
+                cfg = { ...cfg, alphaMode: params.get('force_alpha') };
+              }
+              console.log('splat.context_configure', JSON.stringify({
+                format: cfg.format, alphaMode: cfg.alphaMode, usage: cfg.usage,
+                toneMapping: cfg.toneMapping,
+              }));
+              return origConfigure.call(this, cfg);
+            };
+          }
+
+          // `?probe=1`: read back rows of the swapchain texture right after
+          // the renderer's submit (before present) and log pixel stats.
+          // Distinguishes "texture is blank" (render bug) from "texture has
+          // pixels but the screen stays empty" (composite/present bug).
+          if (params.has('probe') && typeof GPUCanvasContext !== 'undefined') {
+            let curTex = null;
+            const origGCT = GPUCanvasContext.prototype.getCurrentTexture;
+            GPUCanvasContext.prototype.getCurrentTexture = function (...a) {
+              curTex = origGCT.apply(this, a);
+              return curTex;
+            };
+            let nSubmit = 0;
+            const origSubmit = GPUQueue.prototype.submit;
+            GPUQueue.prototype.submit = function (...a) {
+              const r = origSubmit.apply(this, a);
+              nSubmit++;
+              if (curTex && (nSubmit === 5 || nSubmit % 120 === 0)) {
+                const tex = curTex;
+                curTex = null;
+                try {
+                  probeTexture(this, tex, nSubmit);
+                } catch (e) {
+                  console.warn('splat.probe_failed ' + e);
+                }
+              }
+              return r;
+            };
+            // Need the device to create buffers/encoders: capture it from
+            // requestDevice (patched above to add error listeners).
+            let probeDevice = null;
+            const origRD2 = GPUAdapter.prototype.requestDevice;
+            GPUAdapter.prototype.requestDevice = async function (...args) {
+              const d = await origRD2.apply(this, args);
+              probeDevice = d;
+              return d;
+            };
+            function probeTexture(queue, tex, tag) {
+              if (!probeDevice) { console.warn('splat.probe_no_device'); return; }
+              const w = tex.width, h = tex.height;
+              const rows = [Math.floor(h * 0.25), Math.floor(h * 0.5), Math.floor(h * 0.75)];
+              const bpr = Math.ceil((w * 4) / 256) * 256;
+              const buf = probeDevice.createBuffer({
+                size: bpr * rows.length,
+                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+              });
+              const enc = probeDevice.createCommandEncoder();
+              rows.forEach((y, i) => {
+                enc.copyTextureToBuffer(
+                  { texture: tex, origin: { x: 0, y, z: 0 } },
+                  { buffer: buf, offset: bpr * i, bytesPerRow: bpr },
+                  { width: w, height: 1, depthOrArrayLayers: 1 },
+                );
+              });
+              queue.submit([enc.finish()]);
+              buf.mapAsync(GPUMapMode.READ).then(() => {
+                const px = new Uint8Array(buf.getMappedRange());
+                let nonzero = 0, alphaSum = 0, rSum = 0, gSum = 0, bSum = 0, n = 0;
+                for (let i = 0; i < rows.length; i++) {
+                  for (let x = 0; x < w; x++) {
+                    const o = bpr * i + x * 4;
+                    const b = px[o], g = px[o + 1], r = px[o + 2], a = px[o + 3];
+                    if (r | g | b | a) nonzero++;
+                    rSum += r; gSum += g; bSum += b; alphaSum += a; n++;
+                  }
+                }
+                console.log('splat.probe submit=' + tag +
+                  ' tex=' + w + 'x' + h +
+                  ' sampled=' + n + ' nonzero=' + nonzero +
+                  ' avg_bgra=' + (bSum / n).toFixed(1) + ',' + (gSum / n).toFixed(1) +
+                  ',' + (rSum / n).toFixed(1) + ',' + (alphaSum / n).toFixed(1));
+                buf.destroy();
+              }).catch((e) => console.warn('splat.probe_map_failed ' + e));
+            }
+          }
+        }
+
+        // `?probe=1`: also sample the *presented* canvas bitmap via
+        // drawImage — unlike the swapchain readback this sees what the
+        // compositor is actually handed.
+        if (params.has('probe')) {
+          setTimeout(() => {
+            try {
+              const c2 = document.createElement('canvas');
+              c2.width = 64; c2.height = 64;
+              const ctx2 = c2.getContext('2d');
+              ctx2.drawImage(canvas,
+                canvas.width / 2 - 32, canvas.height / 2 - 32, 64, 64, 0, 0, 64, 64);
+              const d = ctx2.getImageData(0, 0, 64, 64).data;
+              let nonzero = 0, rS = 0, gS = 0, bS = 0, aS = 0;
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i] | d[i + 1] | d[i + 2] | d[i + 3]) nonzero++;
+                rS += d[i]; gS += d[i + 1]; bS += d[i + 2]; aS += d[i + 3];
+              }
+              const n = d.length / 4;
+              console.log('splat.bitmap_probe nonzero=' + nonzero + '/' + n +
+                ' avg_rgba=' + (rS / n).toFixed(1) + ',' + (gS / n).toFixed(1) +
+                ',' + (bS / n).toFixed(1) + ',' + (aS / n).toFixed(1));
+            } catch (e) {
+              console.warn('splat.bitmap_probe_failed ' + e);
+            }
+          }, 5000);
+        }
+
+        // After a delay, enumerate canvas elements the viewer might have
+        // created / used. If winit-web made its own canvas alongside ours,
+        // we'd see two here and the styling might differ.
+        setTimeout(() => {
+          const canvases = Array.from(document.querySelectorAll('canvas'));
+          console.log('splat.canvases count=' + canvases.length);
+          canvases.forEach((c, i) => {
+            const r = c.getBoundingClientRect();
+            const cs = getComputedStyle(c);
+            console.log('splat.canvas[' + i + ']', JSON.stringify({
+              id: c.id, class: c.className,
+              wh: c.width + 'x' + c.height,
+              rect: Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top),
+              display: cs.display, visibility: cs.visibility, opacity: cs.opacity,
+              zIndex: cs.zIndex, position: cs.position,
+            }));
+          });
+        }, 3000);
+
+        if (!diag.coi || !diag.sab) {
+          status.classList.add('error');
+          status.innerHTML =
+            'not cross-origin-isolated (COI=' + diag.coi + ', SAB=' + diag.sab +
+            ', SW=' + diag.sw + '). Try a hard reload (⌥⌘R). ' +
+            'If it persists in Safari, uninstall the service worker: Develop → Service Workers → Unregister /splat/.';
+          throw new Error('coi/sab unavailable');
+        }
+
+        // If init() never resolves (e.g. WebGPU device request stalls or
+        // a worker throws before postMessage 'ready'), a bare `await`
+        // hides that as "loading…". Race it against a timeout so we can
+        // report which stage stalled.
+        const withTimeout = (p, ms, tag) => Promise.race([
+          p,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout at ' + tag + ' after ' + ms + 'ms')), ms)),
+        ]);
+
         waitForCanvasSize()
           .then(() => {
             sizeCanvas(); // ensure backing buffer matches the now-known CSS size
-            return import('./pkg/gaussamer_web.js');
+            status.textContent = 'importing wasm glue…';
+            return withTimeout(import('./pkg/gaussamer_web.js'), 15000, 'import glue');
           })
-          .then(({ default: init }) => init())
+          .then(({ default: init }) => {
+            status.textContent = 'initializing wasm…';
+            return withTimeout(init(), 30000, 'wasm init');
+          })
           .then(() => {
             setTimeout(() => status.classList.add('hidden'), 1200);
             // Highlight the button immediately so it looks active on load.
