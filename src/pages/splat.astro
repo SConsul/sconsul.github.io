@@ -10,7 +10,8 @@
  *
  * Other assets (compiled WASM + JS glue + scene file) still live in
  * `public/splat/` and are fetched at runtime from `/splat/pkg/...` and
- * `/splat/<scene>`. The Rust source for gaussamer is NOT in this repo.
+ * `/splat/<scene>`. `splat/build.sh` generates `pkg/` from the `splat/`
+ * crate, a browser entry point over the published `gaussamer` crate.
  *
  * The <script> below MUST be `is:inline`: Vite would otherwise try to
  * resolve the dynamic import `./pkg/gaussamer_web.js` against the .astro

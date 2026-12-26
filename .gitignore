@@ -34,3 +34,6 @@ _site/
 .jekyll-cache/
 .sass-cache/
 Gemfile.lock
+
+# splat wasm crate
+splat/target/
