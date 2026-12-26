@@ -2,7 +2,7 @@
 edition = "2024"
 name = "gaussamer-web"
 publish = false
-rust-version = "1.96"
+rust-version = "1.101"
 version = "0.1.0"
 
 [lib]
@@ -13,15 +13,15 @@ console_error_panic_hook = "0.1"
 futures-channel = { version = "0.3", default-features = false, features = [
   "std",
 ] }
-gaussamer = "0.2.0"
-gaussamer-io = "0.2.0"
-gaussamer-types = "0.2.0"
-glam = "0.29"
+gaussamer = "0.3.0"
+gaussamer-io = "0.3.0"
+gaussamer-types = "0.3.0"
+glam = "0.34"
 js-sys = "0.3"
-pspz = "0.2.0"
+pspz = "0.3.0"
 rayon = "1.10"
-spz4 = "0.2.0"
-vor = { version = "0.1.0", features = ["web"] }
+spz4 = "0.3.0"
+vor = { version = "0.3.0", features = ["web"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 wasm-bindgen-rayon = "1"
