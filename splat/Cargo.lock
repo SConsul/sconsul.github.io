@@ -877,9 +877,9 @@ dependencies = [
 
 [[package]]
 name = "gaussamer"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88d3665ce627b56c56a6b4b0488e150b0d5423e030a102a95d126c7b243157b1"
+checksum = "4187c5594bb1d7a1009ff37837a5dced3bab9efb40480b54734e741d9735aff1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -901,9 +901,9 @@ dependencies = [
 
 [[package]]
 name = "gaussamer-gpu-sort"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00715f807553fdf77960c4a9e3875b8018bfa22309ec2cd681d626abd7671381"
+checksum = "36d8df681ee09269062c906e1255304bd06289d9dc09a95f44f5adb942193cae"
 dependencies = [
  "bytemuck",
  "log",
@@ -912,9 +912,9 @@ dependencies = [
 
 [[package]]
 name = "gaussamer-io"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6ea63b22976d6c2c44f22c835c21246183b0a1c9fae74d7ac340428febef7a5"
+checksum = "85f0e73ede3ce207eea19d8d5ce388badc6f22655a53dca1423836eb0555e9d1"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -932,9 +932,9 @@ dependencies = [
 
 [[package]]
 name = "gaussamer-render"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20341ddb4e45f9f9c00d926abd0ad83c5b723aaf6de524b0b07cdab285ea1dd5"
+checksum = "142633645c57034ab9436fdb942d3661b07ce053f75aace47245063f12045d0f"
 dependencies = [
  "bytemuck",
  "gaussamer-gpu-sort",
@@ -951,9 +951,9 @@ dependencies = [
 
 [[package]]
 name = "gaussamer-types"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85e460a95c0243c23700b48e85c0fc41777887b13c701709d089a81c9095a2c0"
+checksum = "88b80b22ef684ba1d782f62e3320b8d4866aec51cc33a701a48c151a213efbe1"
 dependencies = [
  "glam",
  "tokio",

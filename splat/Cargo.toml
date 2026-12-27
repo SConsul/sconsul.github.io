@@ -13,9 +13,9 @@ console_error_panic_hook = "0.1"
 futures-channel = { version = "0.3", default-features = false, features = [
   "std",
 ] }
-gaussamer = "0.3.0"
-gaussamer-io = "0.3.0"
-gaussamer-types = "0.3.0"
+gaussamer = "0.4.0"
+gaussamer-io = "0.4.0"
+gaussamer-types = "0.3.1"
 glam = "0.34"
 js-sys = "0.3"
 pspz = "0.3.0"
